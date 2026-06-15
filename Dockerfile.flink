@@ -1,0 +1,43 @@
+FROM flink:1.17.2-scala_2.12-java11
+
+USER root
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        netcat-openbsd \
+        procps \
+        python3 \
+        python3-dev \
+        python3-pip \
+        python3-venv \
+        wget && \
+    ln -sf /usr/bin/python3 /usr/bin/python && \
+    python3 -m pip install --no-cache-dir --upgrade pip setuptools wheel && \
+    python3 -m pip install --no-cache-dir \
+        apache-flink==1.17.2 \
+        kafka-python==2.0.2 \
+        requests==2.31.0 && \
+    wget -q -P /opt/flink/lib/ \
+        https://repo.maven.apache.org/maven2/org/apache/flink/flink-connector-kafka/1.17.2/flink-connector-kafka-1.17.2.jar && \
+    wget -q -P /opt/flink/lib/ \
+        https://repo.maven.apache.org/maven2/org/apache/kafka/kafka-clients/3.4.0/kafka-clients-3.4.0.jar && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+ENV PYFLINK_PYTHON=/usr/bin/python3
+ENV PYFLINK_CLIENT_EXECUTABLE=/usr/bin/python3
+ENV PYTHON_HOME=/usr
+ENV PATH="/usr/bin:${PATH}"
+
+RUN printf '%s\n' \
+    'python.client.executable: /usr/bin/python3' \
+    'python.executable: /usr/bin/python3' \
+    >> /opt/flink/conf/flink-conf.yaml && \
+    mkdir -p /app /checkpoints && \
+    chown -R flink:flink /app /checkpoints
+
+WORKDIR /opt/flink
+
+USER flink

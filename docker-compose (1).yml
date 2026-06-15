@@ -1,0 +1,145 @@
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.5.0
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports:
+      - "2181:2181"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo ruok | nc localhost 2181"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kafka:
+    image: confluentinc/cp-kafka:7.5.0
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+    ports:
+      - "9092:9092"
+      - "29092:29092"
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,PLAINTEXT_HOST://0.0.0.0:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_NUM_PARTITIONS: 4
+    healthcheck:
+      test: ["CMD", "kafka-broker-api-versions", "--bootstrap-server", "localhost:9092"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  kafka-init:
+    image: confluentinc/cp-kafka:7.5.0
+    command:
+      - bash
+      - -lc
+      - |
+        kafka-topics --create --if-not-exists \
+          --bootstrap-server kafka:29092 \
+          --topic trades-topic \
+          --partitions 4 \
+          --replication-factor 1
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  jobmanager:
+    build:
+      context: .
+      dockerfile: Dockerfile.flink
+    image: barclays-flink:1.17.2
+    command: jobmanager
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./:/app
+      - ./checkpoints:/checkpoints
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        rest.address: jobmanager
+        state.backend.type: hashmap
+        state.checkpoints.dir: file:///checkpoints
+        execution.checkpointing.interval: 60s
+        python.client.executable: /usr/bin/python3
+        python.executable: /usr/bin/python3
+    depends_on:
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081/overview >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  taskmanager:
+    build:
+      context: .
+      dockerfile: Dockerfile.flink
+    image: barclays-flink:1.17.2
+    command: taskmanager
+    volumes:
+      - ./:/app
+      - ./checkpoints:/checkpoints
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        rest.address: jobmanager
+        taskmanager.numberOfTaskSlots: 4
+        state.backend.type: hashmap
+        state.checkpoints.dir: file:///checkpoints
+        python.client.executable: /usr/bin/python3
+        python.executable: /usr/bin/python3
+    depends_on:
+      jobmanager:
+        condition: service_healthy
+
+  flink-submit:
+    image: barclays-flink:1.17.2
+    command: ["bash", "/app/submit-flink-job.sh"]
+    volumes:
+      - ./:/app
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      jobmanager:
+        condition: service_healthy
+      taskmanager:
+        condition: service_started
+
+  influxdb:
+    image: influxdb:2.7
+    ports:
+      - "8086:8086"
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: barclays-admin
+      DOCKER_INFLUXDB_INIT_PASSWORD: barclays-secure-2024
+      DOCKER_INFLUXDB_INIT_ORG: barclays-ib
+      DOCKER_INFLUXDB_INIT_BUCKET: trading-metrics
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: barclays-influx-token
+      DOCKER_INFLUXDB_INIT_RETENTION: 720h
+    volumes:
+      - influxdb-data:/var/lib/influxdb2
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    ports:
+      - "8080:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: barclays-streaming
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+volumes:
+  influxdb-data:
